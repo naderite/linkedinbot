@@ -66,12 +66,37 @@ export function normalizeGithubCommit(repo, commit) {
   };
 }
 
-export function buildDraftInsert(source, generated) {
+export function buildDraftInsert(source, generated, options = {}) {
   return {
     source_type: source.type,
     source_input_id: source.type === "manual" ? source.record.id : null,
     github_activity_id: source.type === "github" ? source.record.id : null,
     fallback_topic_id: source.type === "fallback" ? source.record.id ?? null : null,
+    idea_option_id: source.type === "idea" ? source.record.id ?? null : null,
+    chat_id: options.chatId ?? null,
+    parent_draft_id: options.parentDraftId ?? null,
+    revision_note: options.revisionNote ?? null,
+    pillar: generated.pillar,
+    angle: generated.angle,
+    detected_activity: generated.detected_activity,
+    draft: generated.draft,
+    short_version: generated.short_version,
+    cta: generated.cta,
+    hashtags: generated.hashtags,
+    quality_score: generated.quality_score,
+  };
+}
+
+export function buildRevisionDraftInsert(previousDraft, generated, options = {}) {
+  return {
+    source_type: previousDraft.source_type,
+    source_input_id: previousDraft.source_input_id ?? null,
+    github_activity_id: previousDraft.github_activity_id ?? null,
+    fallback_topic_id: previousDraft.fallback_topic_id ?? null,
+    idea_option_id: previousDraft.idea_option_id ?? null,
+    chat_id: options.chatId ?? previousDraft.chat_id ?? null,
+    parent_draft_id: options.parentDraftId ?? previousDraft.id,
+    revision_note: options.revisionNote ?? null,
     pillar: generated.pillar,
     angle: generated.angle,
     detected_activity: generated.detected_activity,
@@ -105,6 +130,79 @@ export function formatReminder(draft) {
     "Action:",
     "Review, edit, and post manually.",
   ].join("\n");
+}
+
+export function formatDraftMessage(draft) {
+  const hashtags = draft.hashtags?.length
+    ? draft.hashtags.map((tag) => `#${tag}`).join(" ")
+    : "";
+
+  return hashtags
+    ? `${draft.draft}\n\n${hashtags}`
+    : draft.draft;
+}
+
+export function formatIdeaOptionsMessage({ seedText = "", ideas = [] }) {
+  const lines = [
+    "LinkedIn post ideas",
+    seedText ? "" : null,
+    seedText ? `Seed: ${seedText}` : null,
+  ].filter(Boolean);
+
+  for (const idea of ideas) {
+    lines.push("");
+    lines.push(`${idea.option_number}. ${idea.title}`);
+    lines.push(`Angle: ${idea.angle}`);
+  }
+
+  lines.push("");
+  lines.push("Use /draft <number> to turn one idea into a draft.");
+  lines.push("Use /draft <text> to create a draft directly from a new topic.");
+
+  return lines.join("\n");
+}
+
+export function formatHelpMessage() {
+  return [
+    "LinkedIn bot commands",
+    "",
+    "/idea <topic>",
+    "Generate a numbered set of post ideas.",
+    "",
+    "/draft <text>",
+    "Create a LinkedIn draft immediately from fresh input.",
+    "",
+    "/draft <number>",
+    "Turn one of the latest saved idea options into a draft.",
+    "",
+    "After a draft is sent, reply with plain text feedback to revise it.",
+    "",
+    "/help",
+    "Show this command list.",
+  ].join("\n");
+}
+
+export function parseBotCommand(text = "") {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith("/")) return null;
+
+  const firstSpace = trimmed.indexOf(" ");
+  const rawCommand = firstSpace === -1 ? trimmed.slice(1) : trimmed.slice(1, firstSpace);
+  const command = rawCommand.split("@")[0].toLowerCase();
+  const args = firstSpace === -1 ? "" : trimmed.slice(firstSpace + 1).trim();
+
+  return { command, args };
+}
+
+export function parseDraftRequest(args = "") {
+  const trimmed = args.trim();
+  if (!trimmed) {
+    return { kind: "missing" };
+  }
+  if (/^\d+$/.test(trimmed)) {
+    return { kind: "selection", optionNumber: Number(trimmed) };
+  }
+  return { kind: "text", text: trimmed };
 }
 
 export function formatGenerationErrorNotice({ sourceType, message, details }) {

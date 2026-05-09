@@ -1,3 +1,5 @@
+import exampleBotConfig from "../../../.botconfig.example.mjs";
+
 export function getEnv() {
   const env = globalThis.Deno?.env?.toObject
     ? globalThis.Deno.env.toObject()
@@ -29,4 +31,73 @@ export function parseRepos(value = "") {
     .split(",")
     .map((repo) => repo.trim())
     .filter(Boolean);
+}
+
+const LOCAL_BOT_CONFIG_URL = new URL("../../../.botconfig.mjs", import.meta.url);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function cloneValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(cloneValue);
+  }
+  if (isPlainObject(value)) {
+    return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, cloneValue(nested)]));
+  }
+  return value;
+}
+
+export function mergeBotPromptConfig(base, override) {
+  if (!isPlainObject(override)) {
+    return cloneValue(base);
+  }
+
+  const merged = cloneValue(base);
+  for (const [key, value] of Object.entries(override)) {
+    if (Array.isArray(value)) {
+      merged[key] = [...value];
+      continue;
+    }
+
+    if (isPlainObject(value) && isPlainObject(merged[key])) {
+      merged[key] = mergeBotPromptConfig(merged[key], value);
+      continue;
+    }
+
+    merged[key] = cloneValue(value);
+  }
+
+  return merged;
+}
+
+function isMissingOptionalModule(error) {
+  const message = String(error?.message ?? "");
+  return error?.code === "ERR_MODULE_NOT_FOUND"
+    || error?.code === "MODULE_NOT_FOUND"
+    || /Cannot find module/i.test(message)
+    || /Module not found/i.test(message)
+    || /No such file/i.test(message);
+}
+
+let cachedBotPromptConfig;
+
+export async function loadBotPromptConfig() {
+  if (cachedBotPromptConfig) {
+    return cachedBotPromptConfig;
+  }
+
+  let localOverride = null;
+  try {
+    const module = await import(LOCAL_BOT_CONFIG_URL.href);
+    localOverride = module?.default ?? null;
+  } catch (error) {
+    if (!isMissingOptionalModule(error)) {
+      throw error;
+    }
+  }
+
+  cachedBotPromptConfig = mergeBotPromptConfig(exampleBotConfig, localOverride);
+  return cachedBotPromptConfig;
 }

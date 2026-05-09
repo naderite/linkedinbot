@@ -1,8 +1,8 @@
 import { createPostgrestClient } from "../_shared/postgrest.mjs";
-import { buildDraftInsert, formatGenerationErrorNotice, selectSource, sevenDaysAgo } from "../_shared/core.mjs";
+import { formatGenerationErrorNotice, selectSource, sevenDaysAgo } from "../_shared/core.mjs";
+import { createDraftFromSource } from "../_shared/drafting.mjs";
 import { errorResponse, handleOptions, jsonResponse, requireSecret } from "../_shared/http.mjs";
 import { getEnv } from "../_shared/config.mjs";
-import { generateDraftWithGemini } from "../_shared/llm_gemini.mjs";
 import { sendTelegramMessage } from "../_shared/telegram.mjs";
 
 Deno.serve(async (request) => {
@@ -39,10 +39,10 @@ Deno.serve(async (request) => {
     });
 
     const source = selectSource({ manualInputs, githubActivities, fallbackTopics });
-    let generated;
+    let draft;
 
     try {
-      generated = await generateDraftWithGemini(source, env);
+      draft = await createDraftFromSource({ client, env, source });
     } catch (error) {
       const notice = formatGenerationErrorNotice({
         sourceType: source.type,
@@ -56,29 +56,6 @@ Deno.serve(async (request) => {
         provider: "gemini",
         source_type: source.type,
       }, Number.isInteger(error?.status) ? error.status : 502);
-    }
-
-    const [draft] = await client.insert("content_drafts", [buildDraftInsert(source, generated)]);
-
-    if (source.type === "manual" && source.record.id) {
-      await client.update("content_inputs", { id: `eq.${source.record.id}` }, {
-        used_for_post: true,
-        used_at: new Date().toISOString(),
-      });
-    }
-
-    if (source.type === "github" && source.record.id) {
-      await client.update("github_activity", { id: `eq.${source.record.id}` }, {
-        used_for_post: true,
-        used_at: new Date().toISOString(),
-      });
-    }
-
-    if (source.type === "fallback" && source.record.id) {
-      await client.update("fallback_topics", { id: `eq.${source.record.id}` }, {
-        used_count: Number(source.record.used_count ?? 0) + 1,
-        last_used_at: new Date().toISOString(),
-      });
     }
 
     return jsonResponse({ ok: true, source_type: source.type, draft });

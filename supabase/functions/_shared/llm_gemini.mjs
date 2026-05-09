@@ -1,73 +1,103 @@
-import { getGeminiModel, requiredEnv } from "./config.mjs";
+import { getGeminiModel, loadBotPromptConfig, requiredEnv } from "./config.mjs";
 
 const API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
-export function buildGeminiPrompt(source) {
+function joinPromptSections(sections) {
+  return sections
+    .flatMap((section, index) => {
+      const lines = Array.isArray(section) ? section : [section];
+      return index === 0 ? lines : ["", ...lines];
+    })
+    .filter((line) => line !== null && line !== undefined)
+    .join("\n");
+}
+
+export function buildGeminiPrompt(source, promptConfig) {
+  const draftConfig = promptConfig.prompts.draft;
   const sharedRules = [
-    "You are Nader Ben Salah's LinkedIn personal brand assistant.",
-    "",
-    "Nader's positioning:",
-    "He helps businesses improve productivity using AI automation and data engineering.",
-    "",
-    "Core topics:",
-    "- AI automation",
-    "- workflow automation",
-    "- n8n",
-    "- AI assistants",
-    "- data engineering",
-    "- ETL pipelines",
-    "- dashboards",
-    "- KPI tracking",
-    "- business intelligence",
-    "- founder/product lessons",
+    ...draftConfig.intro,
     "",
     "Rules:",
-    "1. Do not invent details.",
-    "2. Keep the tone practical, credible, clear, and business-focused.",
-    "3. Avoid hype and generic AI influencer language.",
-    "4. Return JSON only with these keys: detected_activity, pillar, angle, draft, short_version, cta, hashtags, quality_score.",
-    "5. hashtags must be an array of short strings without #.",
-    "6. quality_score must be an integer from 1 to 10.",
+    ...draftConfig.sharedRules,
   ];
 
   if (source.type === "manual") {
-    return [
+    return joinPromptSections([
       ...sharedRules,
-      "7. If the activity is private, anonymize it.",
-      "8. Connect the activity to a broader business or technical lesson.",
-      "",
-      "Manual input:",
+      ...draftConfig.manual.extraRules,
+      draftConfig.manual.labels.title,
       source.record.raw_input ?? "",
-      "",
-      `Category: ${source.record.category ?? ""}`,
-      `Tools: ${source.record.tools_used ?? ""}`,
-      `Public status: ${String(source.record.public_ok ?? true)}`,
-    ].join("\n");
+      `${draftConfig.manual.labels.category}: ${source.record.category ?? ""}`,
+      `${draftConfig.manual.labels.tools}: ${source.record.tools_used ?? ""}`,
+      `${draftConfig.manual.labels.publicStatus}: ${String(source.record.public_ok ?? true)}`,
+    ]);
   }
 
   if (source.type === "github") {
-    return [
+    return joinPromptSections([
       ...sharedRules,
-      "7. Ignore trivial commits, formatting-only changes, typo fixes, dependency bumps, and vague updates.",
-      "8. Explain technical work in business-friendly language without exposing sensitive code.",
-      "",
-      "Recent GitHub activity:",
-      `Repository: ${source.record.repo_name ?? ""}`,
-      `Commit message: ${source.record.commit_message ?? ""}`,
-      `Commit URL: ${source.record.commit_url ?? ""}`,
-      `Author date: ${source.record.author_date ?? ""}`,
-    ].join("\n");
+      ...draftConfig.github.extraRules,
+      draftConfig.github.labels.title,
+      `${draftConfig.github.labels.repository}: ${source.record.repo_name ?? ""}`,
+      `${draftConfig.github.labels.commitMessage}: ${source.record.commit_message ?? ""}`,
+      `${draftConfig.github.labels.commitUrl}: ${source.record.commit_url ?? ""}`,
+      `${draftConfig.github.labels.authorDate}: ${source.record.author_date ?? ""}`,
+    ]);
   }
 
-  return [
+  if (source.type === "idea") {
+    return joinPromptSections([
+      ...sharedRules,
+      ...draftConfig.idea.extraRules,
+      draftConfig.idea.labels.title,
+      `${draftConfig.idea.labels.ideaTitle}: ${source.record.title ?? ""}`,
+      `${draftConfig.idea.labels.ideaPillar}: ${source.record.pillar ?? ""}`,
+      `${draftConfig.idea.labels.ideaAngle}: ${source.record.angle ?? ""}`,
+      `${draftConfig.idea.labels.ideaSeed}: ${source.record.prompt_text ?? ""}`,
+    ]);
+  }
+
+  return joinPromptSections([
     ...sharedRules,
-    "7. Do not pretend this is based on a recent real event.",
-    "8. Make the post educational and practical.",
-    "",
-    `Fallback topic: ${source.record.topic ?? ""}`,
-    `Pillar: ${source.record.pillar ?? ""}`,
-    `Angle: ${source.record.angle ?? ""}`,
-  ].join("\n");
+    ...draftConfig.fallback.extraRules,
+    `${draftConfig.fallback.labels.title} ${source.record.topic ?? ""}`,
+    `${draftConfig.fallback.labels.pillar}: ${source.record.pillar ?? ""}`,
+    `${draftConfig.fallback.labels.angle}: ${source.record.angle ?? ""}`,
+  ]);
+}
+
+export function buildGeminiIdeasPrompt(seedText = "", promptConfig) {
+  const topicSeed = seedText.trim();
+  const ideasConfig = promptConfig.prompts.ideas;
+  return joinPromptSections([
+    ...ideasConfig.intro,
+    ideasConfig.labels.task,
+    ideasConfig.task,
+    ideasConfig.labels.rules,
+    ...ideasConfig.rules,
+    topicSeed
+      ? `${ideasConfig.labels.seededTopic}: ${topicSeed}`
+      : `${ideasConfig.labels.seededTopic}: ${ideasConfig.labels.defaultSeed}`,
+  ]);
+}
+
+export function buildGeminiRevisionPrompt(previousDraft, revisionInstruction, promptConfig) {
+  const revisionConfig = promptConfig.prompts.revision;
+  return joinPromptSections([
+    ...revisionConfig.intro,
+    revisionConfig.labels.task,
+    revisionConfig.task,
+    revisionConfig.labels.rules,
+    ...revisionConfig.rules,
+    `${revisionConfig.labels.currentPillar}: ${previousDraft.pillar ?? ""}`,
+    `${revisionConfig.labels.currentAngle}: ${previousDraft.angle ?? ""}`,
+    revisionConfig.labels.currentDraft,
+    previousDraft.draft ?? "",
+    `${revisionConfig.labels.currentCta}: ${previousDraft.cta ?? ""}`,
+    `${revisionConfig.labels.currentHashtags}: ${(previousDraft.hashtags ?? []).join(", ")}`,
+    revisionConfig.labels.revisionRequest,
+    revisionInstruction,
+  ]);
 }
 
 export function extractGeminiText(payload) {
@@ -109,6 +139,39 @@ function safeJsonParse(text) {
   }
 }
 
+export function normalizeGeneratedIdeas(payload, promptConfig = null) {
+  const defaultIdeaPillar = promptConfig?.defaults?.ideaPillar ?? "Business productivity";
+  const rawIdeas = Array.isArray(payload?.ideas) ? payload.ideas : [];
+  const ideas = rawIdeas
+    .map((idea, index) => {
+      const value = idea && typeof idea === "object" ? idea : {};
+      const title = typeof value.title === "string" ? value.title.trim() : "";
+      const pillar = typeof value.pillar === "string" ? value.pillar.trim() : "";
+      const angle = typeof value.angle === "string" ? value.angle.trim() : "";
+      const promptText = typeof value.prompt_text === "string" ? value.prompt_text.trim() : "";
+
+      if (!title || !angle || !promptText) return null;
+
+      return {
+        option_number: index + 1,
+        title,
+        pillar: pillar || defaultIdeaPillar,
+        angle,
+        prompt_text: promptText,
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 5);
+
+  if (ideas.length === 0) {
+    const error = new Error("Gemini response is missing usable idea options.");
+    error.code = "gemini_missing_ideas";
+    throw error;
+  }
+
+  return ideas;
+}
+
 export function normalizeGeneratedDraft(payload) {
   const value = payload && typeof payload === "object" ? payload : {};
   const textFields = ["detected_activity", "pillar", "angle", "draft", "short_version", "cta"];
@@ -146,6 +209,7 @@ export function normalizeGeneratedDraft(payload) {
 export async function generateDraftWithGemini(source, env, fetchImpl = fetch) {
   requiredEnv(env, ["GEMINI_API_KEY"]);
 
+  const promptConfig = await loadBotPromptConfig();
   const model = getGeminiModel(env);
   const response = await fetchImpl(`${API_BASE_URL}/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
@@ -156,7 +220,79 @@ export async function generateDraftWithGemini(source, env, fetchImpl = fetch) {
     body: JSON.stringify({
       contents: [{
         role: "user",
-        parts: [{ text: buildGeminiPrompt(source) }],
+        parts: [{ text: buildGeminiPrompt(source, promptConfig) }],
+      }],
+      generationConfig: {
+        temperature: 0.7,
+        responseMimeType: "application/json",
+      },
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload?.error?.message ?? `Gemini request failed with status ${response.status}.`);
+    error.status = response.status;
+    error.code = payload?.error?.status ?? "gemini_request_failed";
+    error.details = JSON.stringify(payload?.error ?? payload).slice(0, 400);
+    throw error;
+  }
+
+  const text = extractGeminiText(payload);
+  return normalizeGeneratedDraft(safeJsonParse(text));
+}
+
+export async function generateIdeasWithGemini(seedText, env, fetchImpl = fetch) {
+  requiredEnv(env, ["GEMINI_API_KEY"]);
+
+  const promptConfig = await loadBotPromptConfig();
+  const model = getGeminiModel(env);
+  const response = await fetchImpl(`${API_BASE_URL}/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": env.GEMINI_API_KEY,
+    },
+    body: JSON.stringify({
+      contents: [{
+        role: "user",
+        parts: [{ text: buildGeminiIdeasPrompt(seedText, promptConfig) }],
+      }],
+      generationConfig: {
+        temperature: 0.8,
+        responseMimeType: "application/json",
+      },
+    }),
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload?.error?.message ?? `Gemini request failed with status ${response.status}.`);
+    error.status = response.status;
+    error.code = payload?.error?.status ?? "gemini_request_failed";
+    error.details = JSON.stringify(payload?.error ?? payload).slice(0, 400);
+    throw error;
+  }
+
+  const text = extractGeminiText(payload);
+  return normalizeGeneratedIdeas(safeJsonParse(text), promptConfig);
+}
+
+export async function generateRevisedDraftWithGemini(previousDraft, revisionInstruction, env, fetchImpl = fetch) {
+  requiredEnv(env, ["GEMINI_API_KEY"]);
+
+  const promptConfig = await loadBotPromptConfig();
+  const model = getGeminiModel(env);
+  const response = await fetchImpl(`${API_BASE_URL}/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-goog-api-key": env.GEMINI_API_KEY,
+    },
+    body: JSON.stringify({
+      contents: [{
+        role: "user",
+        parts: [{ text: buildGeminiRevisionPrompt(previousDraft, revisionInstruction, promptConfig) }],
       }],
       generationConfig: {
         temperature: 0.7,
